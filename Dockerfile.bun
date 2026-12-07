@@ -29,6 +29,6 @@ RUN apk update \
     && apk del curl unzip \
     && test "$(bun --version)" = "${BUN_VERSION}" \
     && bunx --version \
-    && node --version \
+    && node -e 'console.log("node shim ok")' \
     && bun -e 'console.log(`bun ${Bun.version} ok`)' \
     && printf '[install]\nregistry = "https://registry.npmmirror.com"\n' > /root/.bunfig.toml

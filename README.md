@@ -5,6 +5,7 @@
 | 镜像 | 用途 | 标签 |
 | --- | --- | --- |
 | `xkloveme/xk-node` | Node.js + npm + pnpm + git | `16-alpine`、`18-alpine`、`20-alpine`、`latest` |
+| `xkloveme/xk-bun` | Bun.js（bun / bunx / node 兼容入口）+ git | `latest` |
 | `xkloveme/xk-nginx` | Nginx（含 brotli 模块） | `latest`、`stable-alpine` |
 | `registry.cn-hangzhou.aliyuncs.com/jxk/xk-java` | JDK 21 + FFmpeg（x264/AAC）+ LibreOffice(Writer/Impress) + 中文字体 | `21-ffmpeg-office` |
 
@@ -58,6 +59,34 @@ v20.11.1
 / # pnpm -v
 9.11.0
 ```
+
+## Bun
+
+最小 Bun 运行/构建镜像：Alpine + Bun 静态二进制（musl）+ git，无 Node.js / npm / pnpm。内置 `ghproxy.cc` 下载加速与 npmmirror 安装源，支持 amd64 / arm64。
+
+```sh
+docker pull xkloveme/xk-bun:latest
+```
+
+```sh
+/ # bun --version
+1.4.5
+```
+
+| 组件 | 说明 |
+| --- | --- |
+| Bun | `bun` / `bunx`（`/usr/local/bin`），版本由构建参数 `BUN_VERSION` 指定 |
+| node 兼容入口 | `/usr/local/bun-node-fallback-bin/node` 指向 bun，供 postinstall 脚本调用 `node` |
+| 包源 | 全局 `~/.bunfig.toml` 指向 `https://registry.npmmirror.com` |
+| git | 安装 git 依赖时需要 |
+
+构建时已断言 `bun --version` 与 `BUN_VERSION` 一致、`bunx` / `node` 入口可执行、JS 执行正常，任一失败即 `docker build` 失败：
+
+```sh
+docker build -f Dockerfile.bun --build-arg BUN_VERSION=1.4.5 -t xkloveme/xk-bun:latest .
+```
+
+Apple Silicon 上构建 amd64 镜像需加 `--platform linux/amd64`。
 
 ## nginx
 
@@ -153,6 +182,7 @@ docker run --rm -v "$PWD/data:/data" \
 | `Dockerfile.20` | `alpine:edge` | `xkloveme/xk-node:20-alpine` |
 | `Dockerfile.24` | `alpine:3.8` | 未发布；基础镜像疑似写错（3.8 源里 node 只有 8.14），构建前应先改成 `alpine:3.24` |
 | `Dockerfile.26` | `alpine:3.24.2` | 预留，未发布 |
+| `Dockerfile.bun` | `alpine:3.24.2` | `xkloveme/xk-bun:latest`（未接入 CI，手动构建） |
 | `Dockerfile.nginx` | `alpine:3.19.1` | `xkloveme/xk-nginx:latest` |
 | `Dockerfile.java` | `eclipse-temurin:21.0.8_9-jdk-alpine-3.22` | `jxk/xk-java:21-ffmpeg-office` |
 

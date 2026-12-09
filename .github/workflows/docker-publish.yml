@@ -6,16 +6,21 @@ on:
     tags: [ 'v*.*.*' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 env:
   REGISTRY: docker.io
   NODE_REGISTRY: xkloveme/xk-node
   NGINX_REGISTRY: xkloveme/xk-nginx
+  BUN_REGISTRY: xkloveme/xk-bun
+  BUN_VERSION: 1.4.5
 
 jobs:
-  build:
+  build-node:
     runs-on: ubuntu-latest
     strategy:
+      # 单个版本失败不再取消矩阵里其他版本，方便一次性看到全部结果
+      fail-fast: false
       matrix:
         node-version: [16, 18, 20]
         include:
@@ -35,34 +40,41 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Login to Docker Hub
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # 检查 Dockerfile 是否存在
+      # 标签先拼好再传给 build-push-action：
+      # 直接写 `${{ cond && format(...) || '' }}` 会在 tags 里留空行，构建时报 invalid reference format
+      - name: Prepare image tags
+        id: tags
+        run: |
+          tags="${NODE_REGISTRY}:${{ matrix.node-version }}-alpine"
+          if [ "${{ matrix.is_latest }}" = "true" ]; then
+            tags="${tags},${NODE_REGISTRY}:latest"
+          fi
+          echo "list=${tags}" >> "$GITHUB_OUTPUT"
+
       - name: Check Dockerfile existence
         run: |
           echo "检查 Dockerfile.${{ matrix.node-version }} 是否存在"
           ls -la Dockerfile.*
 
-      # 构建并推送 Node.js 镜像
       - name: Build and push Node.js images
         uses: docker/build-push-action@v5
         with:
           context: .
           file: ./Dockerfile.${{ matrix.node-version }}
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ${{ env.NODE_REGISTRY }}:${{ matrix.node-version }}-alpine
-            ${{ matrix.is_latest && format('{0}:latest', env.NODE_REGISTRY) || '' }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.tags.outputs.list }}
+          cache-from: type=gha,scope=node-${{ matrix.node-version }}
+          cache-to: type=gha,mode=max,scope=node-${{ matrix.node-version }}
 
   build-nginx:
     runs-on: ubuntu-latest
-    needs: build
 
     steps:
       - name: Checkout repository
@@ -77,34 +89,78 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Login to Docker Hub
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # 检查 Dockerfile.nginx 是否存在
-      - name: Check Dockerfile.nginx existence
+      - name: Check Dockerfile existence
         run: |
           echo "检查 Dockerfile.nginx 是否存在"
           ls -la Dockerfile.*
 
-      # 构建并推送 Nginx 镜像
       - name: Build and push Nginx image
         uses: docker/build-push-action@v5
         with:
           context: .
           file: ./Dockerfile.nginx
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
           tags: |
             ${{ env.NGINX_REGISTRY }}:latest
             ${{ env.NGINX_REGISTRY }}:stable-alpine
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=nginx
+          cache-to: type=gha,mode=max,scope=nginx
+
+  # Bun 镜像 FROM xk-nginx，必须等 nginx 镜像推上去之后再构建
+  build-bun:
+    runs-on: ubuntu-latest
+    needs: build-nginx
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: 'arm64,amd64'
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # PR 场景 nginx 镜像没有推送，拉到远端已有的 latest 作为基础镜像
+      - name: Resolve base image
+        run: docker pull "${NGINX_REGISTRY}:latest"
+
+      - name: Build and push Bun image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile.bun
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            XK_NGINX_IMAGE=${NGINX_REGISTRY}:latest
+            BUN_VERSION=${{ env.BUN_VERSION }}
+          tags: |
+            ${{ env.BUN_REGISTRY }}:latest
+            ${{ env.BUN_REGISTRY }}:${{ env.BUN_VERSION }}
+          cache-from: type=gha,scope=bun
+          cache-to: type=gha,mode=max,scope=bun
 
   # 生成并推送 SBOM
   sbom:
-    needs: [build, build-nginx]
+    needs: [build-node, build-nginx, build-bun]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -124,12 +180,19 @@ jobs:
 
       - name: Generate and push SBOMs
         run: |
+          set -euo pipefail
+
           # Node.js images
           for version in 16 18 20; do
-            syft ${{ env.NODE_REGISTRY }}:${version}-alpine -o spdx-json=node-${version}-sbom.json
-            cosign attach sbom --sbom node-${version}-sbom.json --type spdx ${{ env.NODE_REGISTRY }}:${version}-alpine
+            ref="${NODE_REGISTRY}:${version}-alpine"
+            syft "$ref" -o spdx-json="node-${version}-sbom.json"
+            cosign attach sbom --sbom "node-${version}-sbom.json" --type spdx "$ref"
           done
-          
+
           # Nginx images
-          syft ${{ env.NGINX_REGISTRY }}:latest -o spdx-json=nginx-sbom.json
-          cosign attach sbom --sbom nginx-sbom.json --type spdx ${{ env.NGINX_REGISTRY }}:latest
+          syft "${NGINX_REGISTRY}:latest" -o spdx-json=nginx-sbom.json
+          cosign attach sbom --sbom nginx-sbom.json --type spdx "${NGINX_REGISTRY}:latest"
+
+          # Bun images
+          syft "${BUN_REGISTRY}:${BUN_VERSION}" -o spdx-json=bun-sbom.json
+          cosign attach sbom --sbom bun-sbom.json --type spdx "${BUN_REGISTRY}:${BUN_VERSION}"

@@ -5,7 +5,7 @@
 | 镜像 | 用途 | 标签 |
 | --- | --- | --- |
 | `xkloveme/xk-node` | Node.js + npm + pnpm + git | `16-alpine`、`18-alpine`、`20-alpine`、`latest` |
-| `xkloveme/xk-bun` | Bun.js（bun / bunx / node 兼容入口）+ git | `latest` |
+| `xkloveme/xk-bun` | 在 xk-nginx 上叠加 Bun.js（bun / bunx / node 兼容入口）+ git，静态资源与 bun 服务同镜像 | `latest`、`1.4.5` |
 | `xkloveme/xk-nginx` | Nginx（含 brotli 模块） | `latest`、`stable-alpine` |
 | `registry.cn-hangzhou.aliyuncs.com/jxk/xk-java` | JDK 21 + FFmpeg（x264/AAC）+ LibreOffice(Writer/Impress) + 中文字体 | `21-ffmpeg-office` |
 
@@ -62,7 +62,7 @@ v20.11.1
 
 ## Bun
 
-最小 Bun 运行/构建镜像：Alpine + Bun 静态二进制（musl）+ git，无 Node.js / npm / pnpm。内置 `ghproxy.cc` 下载加速与 npmmirror 安装源，支持 amd64 / arm64。
+在 `xk-nginx` 基础镜像之上叠加 Bun 运行时：一个镜像里同时有 nginx（静态资源 + 反代）和 `bun` / `bunx` / `node` 兼容入口，适合「bun 构建产物 + nginx 托管 + bun 跑 SSR/API」的部署形态。不额外安装 Node.js / npm / pnpm。
 
 ```sh
 docker pull xkloveme/xk-bun:latest
@@ -71,22 +71,38 @@ docker pull xkloveme/xk-bun:latest
 ```sh
 / # bun --version
 1.4.5
+/ # node -v
+v26.3.0
+/ # nginx -v
+nginx version: nginx/1.24.0
 ```
 
 | 组件 | 说明 |
 | --- | --- |
+| 基础镜像 | `xkloveme/xk-nginx:latest`（Alpine 3.19 + nginx 1.24 + brotli，构建参数 `XK_NGINX_IMAGE` 可覆盖） |
 | Bun | `bun` / `bunx`（`/usr/local/bin`），版本由构建参数 `BUN_VERSION` 指定 |
-| node 兼容入口 | `/usr/local/bun-node-fallback-bin/node` 指向 bun，供 postinstall 脚本调用 `node` |
+| node 兼容入口 | `/usr/local/bun-node-fallback-bin/node` 是一个包装脚本：`node -v/--version` 输出 bun 内置的 Node 兼容版本，其余参数透传给 bun |
 | 包源 | 全局 `~/.bunfig.toml` 指向 `https://registry.npmmirror.com` |
-| git | 安装 git 依赖时需要 |
+| 运行时依赖 | `libstdc++` / `libgcc`（musl 静态二进制在 Alpine 上仍需这两个库）、`ca-certificates`、`git` |
+| 密码学/证书 | 直接复用 nginx 镜像里的 `ca-certificates`，`bun install` 走 https 不缺证书 |
 
-构建时已断言 `bun --version` 与 `BUN_VERSION` 一致、`bunx` / `node` 入口可执行、JS 执行正常，任一失败即 `docker build` 失败：
+二进制默认从 npmmirror（`https://registry.npmmirror.com/-/binary/bun/`）下载，失败自动回落 GitHub Releases；不再依赖已失效的 `ghproxy.cc`。
+
+构建时已断言 `bun --version` 与 `BUN_VERSION` 一致、`node -v` 与内置兼容版本一致、`bunx` / `node` 入口可执行、JS 执行正常、`nginx -t` 通过，任一失败即 `docker build` 失败：
 
 ```sh
 docker build -f Dockerfile.bun --build-arg BUN_VERSION=1.4.5 -t xkloveme/xk-bun:latest .
+# 或
+./build.sh bun
 ```
 
 Apple Silicon 上构建 amd64 镜像需加 `--platform linux/amd64`。
+
+默认入口仍是 nginx；只跑 bun 服务时覆盖 CMD：
+
+```sh
+docker run --rm -p 3000:3000 -v "$PWD:/app" xkloveme/xk-bun:latest bun run start
+```
 
 ## nginx
 
@@ -169,6 +185,10 @@ docker run --rm -v "$PWD/data:/data" \
 - `latest`: 最新版本
 - `stable-alpine`: 稳定版本
 
+### Bun 镜像
+- `latest`: 最新版本
+- `1.4.5`: 版本号与内置 Bun 版本一致
+
 ### Java 镜像
 - `21-ffmpeg-office`: JDK 21 + FFmpeg + LibreOffice（writer/impress）+ Noto CJK 字体，发布在 `jxk` 仓库
 
@@ -182,11 +202,11 @@ docker run --rm -v "$PWD/data:/data" \
 | `Dockerfile.20` | `alpine:edge` | `xkloveme/xk-node:20-alpine` |
 | `Dockerfile.24` | `alpine:3.8` | 未发布；基础镜像疑似写错（3.8 源里 node 只有 8.14），构建前应先改成 `alpine:3.24` |
 | `Dockerfile.26` | `alpine:3.24.2` | 预留，未发布 |
-| `Dockerfile.bun` | `alpine:3.24.2` | `xkloveme/xk-bun:latest`（未接入 CI，手动构建） |
+| `Dockerfile.bun` | `xkloveme/xk-nginx:latest` | `xkloveme/xk-bun:latest`、`xkloveme/xk-bun:1.4.5` |
 | `Dockerfile.nginx` | `alpine:3.19.1` | `xkloveme/xk-nginx:latest` |
 | `Dockerfile.java` | `eclipse-temurin:21.0.8_9-jdk-alpine-3.22` | `jxk/xk-java:21-ffmpeg-office` |
 
-> Node 系列统一由 `build.sh` 构建推送：`./build.sh 20` 或 `./build.sh all`；Java 镜像未接入 CI，需手工构建推送。
+> Node 系列统一由 `build.sh` 构建推送：`./build.sh 20` 或 `./build.sh all`；Bun 镜像 `./build.sh bun`，构建前会先拉取 `xk-nginx:latest`。CI 里 Node / Nginx / Bun 三套镜像都会构建，`build-bun` 依赖 `build-nginx`；Java 镜像未接入 CI，需手工构建推送。
 
 ## 贡献指南
 
@@ -207,6 +227,12 @@ docker run --rm -v "$PWD/data:/data" \
 - 项目链接：[https://github.com/xkloveme/xk-docker](https://github.com/xkloveme/xk-docker)
 
 ## 更新日志
+
+### [1.2.0] - 2026-12-09
+- `xk-bun` 改为基于 `xk-nginx:latest` 构建（Alpine 3.19 + nginx 1.24 + brotli），镜像内同时具备 nginx 与 bun
+- Bun 二进制改从 npmmirror 下载并回落 GitHub Releases，去掉已失效的 `ghproxy.cc`
+- `node` 兼容入口改为包装脚本，支持 `node -v` / `node --version`
+- 修复 CI：`xk-bun` 接入工作流（`build-bun` 依赖 `build-nginx`）；Node 系列 Dockerfile 的 pnpm 下载去 `ghproxy.cc` 并区分 amd64 / arm64；修正 tags 里的空行；矩阵改 `fail-fast: false`；PR 只构建不推送
 
 ### [1.1.0] - 2025-11-09
 - 新增 Java 21 多媒体镜像：`Dockerfile.java`（JDK 21 + FFmpeg + LibreOffice + 中文字体）

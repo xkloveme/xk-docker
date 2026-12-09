@@ -1,6 +1,8 @@
 #!/bin/sh
 registry=xkloveme/xk-node
 registryNginx=xkloveme/xk-nginx
+registryBun=xkloveme/xk-bun
+BUN_VERSION=${BUN_VERSION:-1.4.5}
 
 # 使用空格分隔的字符串替代数组
 NODE_VERSIONS="16 18 20"
@@ -38,6 +40,7 @@ show_help() {
     echo "  16, 18, 20     - 构建指定 Node.js 版本的镜像"
     echo "  all            - 构建所有 Node.js 版本的镜像"
     echo "  nginx          - 构建 Nginx 镜像"
+    echo "  bun            - 构建 Bun 镜像（基于 xk-nginx）"
     echo "  -h, --help     - 显示帮助信息"
 }
 
@@ -74,6 +77,24 @@ build_nginx() {
     # 推送镜像
     retry_command "docker push ${registryNginx}:latest"
     retry_command "docker push ${registryNginx}:stable-alpine"
+}
+
+# 构建 Bun 镜像（基于本地/远端的 xk-nginx）
+build_bun() {
+    echo "正在构建 Bun 镜像 (基于 ${registryNginx}:latest)..."
+
+    # 基础镜像还没拉到本地时先拉一次，避免 build 时才发现解析不到
+    retry_command "docker pull ${registryNginx}:latest || true"
+
+    retry_command "docker build \
+        --build-arg XK_NGINX_IMAGE=${registryNginx}:latest \
+        --build-arg BUN_VERSION=${BUN_VERSION} \
+        -f ./Dockerfile.bun \
+        -t ${registryBun}:latest \
+        -t ${registryBun}:${BUN_VERSION} ."
+
+    retry_command "docker push ${registryBun}:latest"
+    retry_command "docker push ${registryBun}:${BUN_VERSION}"
 }
 
 # 构建所有版本
@@ -126,6 +147,9 @@ case "$1" in
         ;;
     "nginx")
         build_nginx
+        ;;
+    "bun")
+        build_bun
         ;;
     "-h"|"--help")
         show_help

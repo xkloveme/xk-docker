@@ -1,34 +1,56 @@
-FROM alpine:3.24.2
+# xk-bun：在 xk-nginx 基础镜像之上叠加 Bun 运行时
+# 同一个镜像里同时具备：nginx（静态资源 / 反向代理）+ bun（bun / bunx / node 兼容入口）
+ARG XK_NGINX_IMAGE=xkloveme/xk-nginx:latest
+FROM ${XK_NGINX_IMAGE}
+
+LABEL maintainer="xkloveme <xkloveme@gmail.com>"
 LABEL xkloveme="xkloveme@gmail.com"
 
 # Bun 官方以 musl 静态二进制分发，Alpine 上只缺 libstdc++/libgcc 运行时
 ARG BUN_VERSION=1.4.5
+# 二进制来源：默认 npmmirror（国内快），失败回落 GitHub Releases
+ARG BUN_MIRROR=https://registry.npmmirror.com/-/binary/bun
+
 ENV BUN_INSTALL=/usr/local \
     BUN_INSTALL_BIN=/usr/local/bin \
     BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
-    PATH=$PATH:/usr/local/bun-node-fallback-bin
+    PATH=/usr/local/bin:/usr/local/bun-node-fallback-bin:$PATH
 
-RUN apk update \
-    && apk add --no-cache --update ca-certificates git libgcc libstdc++ curl unzip \
+RUN apk add --no-cache ca-certificates git libgcc libstdc++ curl unzip \
     && arch="$(apk --print-arch)" \
     && case "$arch" in \
          x86_64) build="x64-musl-baseline" ;; \
          aarch64) build="aarch64-musl" ;; \
          *) echo "unsupported arch: $arch" >&2; exit 1 ;; \
        esac \
-    && url="https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${build}.zip" \
-    && (curl -fsSL --connect-timeout 10 --retry 3 "https://ghproxy.cc/${url}" -o /tmp/bun.zip \
-        || curl -fsSL --connect-timeout 10 --retry 3 "$url" -o /tmp/bun.zip) \
+    && file="bun-linux-${build}.zip" \
+    && (curl -fsSL --connect-timeout 15 --retry 5 --retry-delay 3 --retry-all-errors \
+            "${BUN_MIRROR}/bun-v${BUN_VERSION}/${file}" -o /tmp/bun.zip \
+        || curl -fsSL --connect-timeout 15 --retry 5 --retry-delay 3 --retry-all-errors \
+            "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${file}" -o /tmp/bun.zip) \
     && unzip -q /tmp/bun.zip -d /tmp \
     && mv "/tmp/bun-linux-${build}/bun" /usr/local/bin/bun \
     && chmod 0755 /usr/local/bin/bun \
     && ln -sf /usr/local/bin/bun /usr/local/bin/bunx \
-    && mkdir -p /usr/local/bun-node-fallback-bin \
-    && ln -sf /usr/local/bin/bun /usr/local/bun-node-fallback-bin/node \
     && rm -rf /tmp/bun.zip "/tmp/bun-linux-${build}" \
     && apk del curl unzip \
     && test "$(bun --version)" = "${BUN_VERSION}" \
     && bunx --version \
+    && mkdir -p /usr/local/bun-node-fallback-bin \
+    && node_compat="$(bun -e 'console.log(process.versions.node)')" \
+    && printf '#!/bin/sh\ncase "$1" in -v|--version) echo "v%s"; exit 0 ;; esac\nexec /usr/local/bin/bun "$@"\n' "${node_compat}" \
+         > /usr/local/bun-node-fallback-bin/node \
+    && chmod 0755 /usr/local/bun-node-fallback-bin/node \
+    && test "$(node -v)" = "v${node_compat}" \
     && node -e 'console.log("node shim ok")' \
     && bun -e 'console.log(`bun ${Bun.version} ok`)' \
+    && nginx -t \
     && printf '[install]\nregistry = "https://registry.npmmirror.com"\n' > /root/.bunfig.toml
+
+WORKDIR /app
+
+# 继承 nginx 的 3000 端口；bun 服务默认也监听 3000
+EXPOSE 3000
+
+# 默认入口仍是 nginx；要跑 bun 服务时覆盖 CMD，例如 ["bun", "run", "start"]
+CMD ["nginx", "-g", "daemon off;"]

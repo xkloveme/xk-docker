@@ -149,7 +149,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
-            XK_NGINX_IMAGE=${NGINX_REGISTRY}:latest
+            XK_NGINX_IMAGE=${{ env.NGINX_REGISTRY }}:latest
             BUN_VERSION=${{ env.BUN_VERSION }}
           tags: |
             ${{ env.BUN_REGISTRY }}:latest

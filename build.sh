@@ -40,7 +40,7 @@ show_help() {
     echo "  16, 18, 20     - 构建指定 Node.js 版本的镜像"
     echo "  all            - 构建所有 Node.js 版本的镜像"
     echo "  nginx          - 构建 Nginx 镜像"
-    echo "  bun            - 构建 Bun 镜像（基于 xk-nginx）"
+    echo "  bun            - 构建 Bun 镜像（alpine + bun，无 nginx）"
     echo "  -h, --help     - 显示帮助信息"
 }
 
@@ -79,15 +79,11 @@ build_nginx() {
     retry_command "docker push ${registryNginx}:stable-alpine"
 }
 
-# 构建 Bun 镜像（基于本地/远端的 xk-nginx）
+# 构建 Bun 镜像（alpine + bun，无 nginx）
 build_bun() {
-    echo "正在构建 Bun 镜像 (基于 ${registryNginx}:latest)..."
-
-    # 基础镜像还没拉到本地时先拉一次，避免 build 时才发现解析不到
-    retry_command "docker pull ${registryNginx}:latest || true"
+    echo "正在构建 Bun 镜像（alpine + bun，无 nginx）..."
 
     retry_command "docker build \
-        --build-arg XK_NGINX_IMAGE=${registryNginx}:latest \
         --build-arg BUN_VERSION=${BUN_VERSION} \
         -f ./Dockerfile.bun \
         -t ${registryBun}:latest \

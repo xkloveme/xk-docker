@@ -1,22 +1,13 @@
-# xk-bun：在 xk-nginx 基础镜像之上叠加 Bun 运行时
-# 同一个镜像里同时具备：nginx（静态资源 / 反向代理）+ bun（bun / bunx / node 兼容入口）
-ARG XK_NGINX_IMAGE=xkloveme/xk-nginx:latest
-FROM ${XK_NGINX_IMAGE}
+# xk-bun：只保留 Bun 的运行时镜像（alpine 底座，去掉 nginx / git / curl / npm / pnpm）
 
-LABEL maintainer="xkloveme <xkloveme@gmail.com>"
-LABEL xkloveme="xkloveme@gmail.com"
+ARG ALPINE_IMAGE=alpine:3.24
 
-# Bun 官方以 musl 静态二进制分发，Alpine 上只缺 libstdc++/libgcc 运行时
+# ---------- 1) 取 bun 二进制（npmmirror 优先，失败回落 GitHub Releases）----------
+FROM ${ALPINE_IMAGE} AS fetch
 ARG BUN_VERSION=1.4.5
-# 二进制来源：默认 npmmirror（国内快），失败回落 GitHub Releases
 ARG BUN_MIRROR=https://registry.npmmirror.com/-/binary/bun
 
-ENV BUN_INSTALL=/usr/local \
-    BUN_INSTALL_BIN=/usr/local/bin \
-    BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
-    PATH=/usr/local/bin:/usr/local/bun-node-fallback-bin:$PATH
-
-RUN apk add --no-cache ca-certificates git libgcc libstdc++ curl unzip \
+RUN apk add --no-cache curl unzip tzdata libstdc++ libgcc \
     && arch="$(apk --print-arch)" \
     && case "$arch" in \
          x86_64) build="x64-musl-baseline" ;; \
@@ -29,28 +20,38 @@ RUN apk add --no-cache ca-certificates git libgcc libstdc++ curl unzip \
         || curl -fsSL --connect-timeout 15 --retry 5 --retry-delay 3 --retry-all-errors \
             "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${file}" -o /tmp/bun.zip) \
     && unzip -q /tmp/bun.zip -d /tmp \
-    && mv "/tmp/bun-linux-${build}/bun" /usr/local/bin/bun \
-    && chmod 0755 /usr/local/bin/bun \
-    && ln -sf /usr/local/bin/bun /usr/local/bin/bunx \
-    && rm -rf /tmp/bun.zip "/tmp/bun-linux-${build}" \
-    && apk del curl unzip \
+    && install -m 0755 "/tmp/bun-linux-${build}/bun" /usr/local/bin/bun \
     && test "$(bun --version)" = "${BUN_VERSION}" \
-    && bunx --version \
-    && mkdir -p /usr/local/bun-node-fallback-bin \
-    && node_compat="$(bun -e 'console.log(process.versions.node)')" \
-    && printf '#!/bin/sh\ncase "$1" in -v|--version) echo "v%s"; exit 0 ;; esac\nexec /usr/local/bin/bun "$@"\n' "${node_compat}" \
-         > /usr/local/bun-node-fallback-bin/node \
-    && chmod 0755 /usr/local/bun-node-fallback-bin/node \
-    && test "$(node -v)" = "v${node_compat}" \
-    && node -e 'console.log("node shim ok")' \
-    && bun -e 'console.log(`bun ${Bun.version} ok`)' \
-    && nginx -t \
-    && printf '[install]\nregistry = "https://registry.npmmirror.com"\n' > /root/.bunfig.toml
+    && bun -e 'console.log(`bun ${Bun.version} ok`)'
+
+# ---------- 2) 运行时：只装 bun 缺的两个库 + 根证书 ----------
+FROM ${ALPINE_IMAGE}
+LABEL maintainer="xkloveme <xkloveme@gmail.com>"
+LABEL xkloveme="xkloveme@gmail.com"
+
+# musl 版 bun 依赖 libstdc++ / libgcc；ca-certificates 供 bun install、fetch 走 https
+RUN apk add --no-cache libstdc++ libgcc ca-certificates
+
+COPY --from=fetch /usr/local/bin/bun /usr/local/bin/bun
+# 时区只留 Asia/Shanghai 一个 zone 文件（全量 tzdata 约 3.5 MB）
+COPY --from=fetch /usr/share/zoneinfo/Asia/Shanghai /usr/share/zoneinfo/Asia/Shanghai
+
+RUN ln -snf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+    && ln -sf /usr/local/bin/bun /usr/local/bin/bunx \
+    && printf '#!/bin/sh\n[ "$1" = "-v" ] || [ "$1" = "--version" ] && { /usr/local/bin/bun -e "console.log(\\"v\\"+process.versions.node)"; exit 0; }\nexec /usr/local/bin/bun "$@"\n' \
+         > /usr/local/bin/node \
+    && chmod 0755 /usr/local/bin/node \
+    && printf '[install]\nregistry = "https://registry.npmmirror.com"\n' > /root/.bunfig.toml \
+    && bun --version && bunx --version && node -v
+
+ENV BUN_INSTALL=/usr/local \
+    BUN_INSTALL_BIN=/usr/local/bin \
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+    TZ=Asia/Shanghai
 
 WORKDIR /app
-
-# 继承 nginx 的 3000 端口；bun 服务默认也监听 3000
 EXPOSE 3000
 
-# 默认入口仍是 nginx；要跑 bun 服务时覆盖 CMD，例如 ["bun", "run", "start"]
-CMD ["nginx", "-g", "daemon off;"]
+# 入口就是 bun：docker run xk-bun run start / install / -e '...'
+ENTRYPOINT ["/usr/local/bin/bun"]
+CMD ["--version"]

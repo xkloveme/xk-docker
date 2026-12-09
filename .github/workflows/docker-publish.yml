@@ -113,10 +113,9 @@ jobs:
           cache-from: type=gha,scope=nginx
           cache-to: type=gha,mode=max,scope=nginx
 
-  # Bun 镜像 FROM xk-nginx，必须等 nginx 镜像推上去之后再构建
+  # Bun 镜像已是独立的最小镜像（scratch + bun），不再依赖 nginx
   build-bun:
     runs-on: ubuntu-latest
-    needs: build-nginx
 
     steps:
       - name: Checkout repository
@@ -137,10 +136,6 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # PR 场景 nginx 镜像没有推送，拉到远端已有的 latest 作为基础镜像
-      - name: Resolve base image
-        run: docker pull "${NGINX_REGISTRY}:latest"
-
       - name: Build and push Bun image
         uses: docker/build-push-action@v5
         with:
@@ -149,7 +144,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
-            XK_NGINX_IMAGE=${{ env.NGINX_REGISTRY }}:latest
             BUN_VERSION=${{ env.BUN_VERSION }}
           tags: |
             ${{ env.BUN_REGISTRY }}:latest
